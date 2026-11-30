@@ -70,10 +70,10 @@ AIQ, CQ, PU, INTENT1 and INTENT2 are agreement ratings (1 = strongly disagree, 7
 .
 ├── README.md
 ├── analysis.Rmd           # full analysis, code and commentary
-├── analysis.md            # knitted output (created when you knit)
+├── analysis.md           
 ├── data/
 │   └── survey\\\_responses.csv
-└── figures/               # created when you knit
+└── figures/             
 ```
 
 ## Tools
