@@ -1,0 +1,289 @@
+
+---
+title: "Does AI Personalization Drive Engagement in a Recipe App?"
+subtitle: "CFA and mediation analysis (SEM) on simulated survey data"
+author: "Sarintorn Lojnsirisilp"
+date: "`r format(Sys.Date(), '%B %Y')`"
+output:
+  github_document:
+    toc: true
+    html_preview: false
+---
+```{r}
+options(repos = c(CRAN = "https://cloud.r-project.org"))
+```
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE, message = FALSE, warning = FALSE,
+  fig.path = "figures/", fig.width = 8, fig.height = 5, dpi = 150
+)
+
+pkgs <- c("lavaan", "psych", "ggplot2", "tidyr", "semPlot", "knitr")
+missing_pkgs <- pkgs[!vapply(pkgs, requireNamespace, logical(1), quietly = TRUE)]
+if (length(missing_pkgs) > 0) {
+  stop("Please install: install.packages(c(",
+       paste0('"', missing_pkgs, '"', collapse = ", "), "))")
+}
+
+library(lavaan)
+library(ggplot2)
+library(tidyr)
+library(semPlot)
+
+set.seed(2026)
+n_boot <- 5000   
+```
+
+## Read this first
+
+The 200 survey responses in this project were **simulated with ChatGPT**, not collected from real app users. The project is therefore a demonstration of an analysis workflow (measurement model, mediation, model checking), and the findings describe the simulated respondents only. Nothing here is evidence about real behaviour. The prompt used to generate the data is in the README.
+
+## 1. Question and hypotheses
+
+Does the perceived quality of an app's AI personalization (AIQ) increase user engagement (ENG), and does perceived usefulness (PU) explain how?
+
+* **H1:** AIQ has a direct positive effect on ENG.
+* **H2:** AIQ has a positive effect on PU.
+* **H3:** PU mediates the effect of AIQ on ENG (indirect effect AIQ, then PU, then ENG).
+
+Two further survey constructs are included for comparison and control, not as part of H1 to H3:
+
+* **CQ (content quality)** is a comparison construct. It lets us check that AI personalization quality is statistically distinct from the quality of the video content.
+* **CS (cooking skills)** is a single item used as a control variable.
+
+Engagement (ENG) is a latent factor measured by usage frequency (FREQ), time spent (TIME) and two intention items (INTENT1, INTENT2).
+
+## 2. Data checks
+
+```{r load}
+data <- read.csv("data/survey_responses.csv")
+
+items <- list(
+  AIQ = c("AIQ1", "AIQ2", "AIQ3"),
+  CQ  = c("CQ1", "CQ2", "CQ3"),
+  PU  = c("PU1", "PU2", "PU3"),
+  ENG = c("FREQ", "TIME", "INTENT1", "INTENT2")
+)
+all_items <- c(unlist(items), "CS")
+
+stopifnot(nrow(data) == 200, all(unlist(data[all_items]) %in% 1:7))
+cat("Respondents:", nrow(data), "\n")
+cat("Missing values in analysis variables:", sum(is.na(data[all_items])), "\n")
+```
+
+All 200 responses are complete and every answer lies on the 1 to 7 scale.
+
+```{r descriptives}
+desc <- psych::describe(data[all_items])[, c("n", "mean", "sd", "min", "max", "skew")]
+knitr::kable(desc, digits = 2)
+```
+
+```{r distributions}
+long <- pivot_longer(data[all_items], everything(), names_to = "item", values_to = "score")
+long$item <- factor(long$item, levels = all_items)
+
+ggplot(long, aes(x = factor(score))) +
+  geom_bar(fill = "#4C78A8") +
+  facet_wrap(~ item, ncol = 5) +
+  labs(title = "Response distribution by item", x = "Response (1 to 7)", y = "Respondents") +
+  theme_minimal()
+```
+
+Responses are bounded, ordinal and concentrated around 5. They are roughly symmetric but they are not normal in the strict sense. Maximum likelihood estimation is used below as a standard approach for 7-point scales, and the ordinal nature of the items is listed under limitations.
+
+```{r correlations}
+cors <- cor(data[all_items])
+cor_long <- as.data.frame(as.table(cors))
+names(cor_long) <- c("item1", "item2", "r")
+
+ggplot(cor_long, aes(item1, item2, fill = r)) +
+  geom_tile() +
+  geom_text(aes(label = sprintf("%.2f", r)), size = 2.4) +
+  scale_fill_gradient2(low = "#B2182B", mid = "white", high = "#2166AC",
+                       midpoint = 0, limits = c(-1, 1)) +
+  labs(title = "Item correlations", x = NULL, y = NULL, fill = "r") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+```{r reliability}
+alpha_tab <- data.frame(
+  construct = names(items),
+  cronbach_alpha = vapply(
+    items, function(x) psych::alpha(data[x], check.keys = FALSE)$total$raw_alpha, numeric(1)
+  )
+)
+knitr::kable(alpha_tab, digits = 3, row.names = FALSE)
+```
+
+
+## 3. Measurement model (CFA)
+
+```{r cfa}
+cfa_model <- '
+  AIQ =~ AIQ1 + AIQ2 + AIQ3
+  PU  =~ PU1  + PU2  + PU3
+  CQ  =~ CQ1  + CQ2  + CQ3
+  ENG =~ FREQ + TIME + INTENT1 + INTENT2
+'
+fit_cfa <- cfa(cfa_model, data = data, estimator = "MLR")
+
+round(fitMeasures(fit_cfa, c("chisq.scaled", "df.scaled", "pvalue.scaled",
+                             "cfi.robust", "tli.robust", "rmsea.robust", "srmr")), 3)
+```
+
+```{r loadings}
+std_load <- subset(standardizedSolution(fit_cfa), op == "=~")
+
+quality <- do.call(rbind, lapply(split(std_load, std_load$lhs), function(df) {
+  l <- df$est.std
+  data.frame(construct = df$lhs[1],
+             min_loading = min(l),
+             AVE = mean(l^2),
+             sqrt_AVE = sqrt(mean(l^2)),
+             composite_reliability = sum(l)^2 / (sum(l)^2 + sum(1 - l^2)))
+}))
+knitr::kable(quality, digits = 2, row.names = FALSE)
+
+lv_cor <- lavInspect(fit_cfa, "cor.lv")
+knitr::kable(round(as.matrix(lv_cor), 2))
+```
+
+**Reading the output.** The four-factor model fits very well and all standardized loadings exceed 0.93. Discriminant validity is checked with the Fornell-Larcker rule, which asks that the square root of each construct's AVE exceeds its correlations with other constructs. That holds here, and the constructs overlap only moderately (latent correlations of about 0.10 for AIQ and CQ, 0.53 for AIQ and ENG, 0.56 for CQ and PU, 0.64 for AIQ and PU, 0.64 for PU and ENG). The measurement model is acceptable for the structural step, with the caveat from section 2 that the near perfect loadings reflect the simulation.
+
+## 4. Structural models
+
+### Model 1: the core hypotheses (AIQ, PU, ENG)
+
+```{r sem1}
+core_measurement <- '
+  AIQ =~ AIQ1 + AIQ2 + AIQ3
+  PU  =~ PU1  + PU2  + PU3
+  ENG =~ FREQ + TIME + INTENT1 + INTENT2
+'
+
+m1 <- paste(core_measurement, '
+  PU  ~ a*AIQ
+  ENG ~ b*AIQ + c*PU
+  indirect := a*c
+  total    := b + a*c
+')
+
+fit_m1 <- sem(m1, data = data, estimator = "ML", se = "bootstrap", bootstrap = n_boot)
+```
+
+```{r sem1-results}
+report_fit <- function(fit) round(fitMeasures(fit, c("chisq", "df", "pvalue", "cfi", "tli", "rmsea", "srmr")), 3)
+
+report_paths <- function(fit) {
+  pe <- parameterEstimates(fit, boot.ci.type = "perc", standardized = TRUE)
+  subset(pe, op %in% c("~", ":="),
+         select = c(lhs, op, rhs, est, se, pvalue, ci.lower, ci.upper, std.all))
+}
+
+report_fit(fit_m1)
+knitr::kable(report_paths(fit_m1), digits = 3, row.names = FALSE)
+```
+
+In this model all three hypotheses are supported. AIQ raises PU (standardized 0.64), PU raises ENG (0.51), and AIQ keeps a small direct effect on ENG (0.20). The bootstrapped indirect effect is about 0.25 with a confidence interval well above zero, so roughly 60 percent of AIQ's total effect on engagement runs through perceived usefulness. Model fit is excellent (chi-square about 33 on 32 degrees of freedom).
+
+### Model 2: adding cooking skills as a control 
+
+Cooking skill correlates with engagement and also with AI quality ratings (about 0.26 with AIQ items), so leaving it out can bias the AIQ paths. This is the model I would report.
+
+```{r sem2}
+m2 <- paste(core_measurement, '
+  PU  ~ a*AIQ + CS
+  ENG ~ b*AIQ + c*PU + CS
+  indirect := a*c
+  total    := b + a*c
+')
+
+fit_m2 <- sem(m2, data = data, estimator = "ML", se = "bootstrap", bootstrap = n_boot)
+report_fit(fit_m2)
+knitr::kable(report_paths(fit_m2), digits = 3, row.names = FALSE)
+```
+
+```{r sem2-plot}
+semPaths(fit_m2, what = "std", layout = "tree", residuals = FALSE,
+         intercepts = FALSE, fade = FALSE, edge.label.cex = 1,
+         sizeMan = 5, edge.color = "black")
+```
+
+**What changes.** Once cooking skill is controlled, the direct effect of AIQ on ENG shrinks to about 0.07 (standardized 0.10) and is no longer significant (p about 0.15). Cooking skill itself is a strong positive predictor of engagement (standardized 0.34, p below 0.001) and is unrelated to perceived usefulness. The indirect effect through PU stays large (about 0.27 unstandardized). The pattern is closer to **full mediation**: in this simulated data, AI personalization matters for engagement mostly because users find the app useful. The earlier partial mediation result in Model 1 partly reflected the omitted skill variable. Fit is good on chi-square, CFI and RMSEA (chi-square 53.6 on 40 degrees of freedom, p = 0.073, CFI 0.996, RMSEA 0.041). SRMR is 0.085, slightly above the common 0.08 cutoff, so the fit is acceptable but not flawless.
+
+### Model 3: where does content quality fit?
+
+```{r sem3}
+m3 <- paste(core_measurement, '
+  CQ =~ CQ1 + CQ2 + CQ3
+  PU  ~ a*AIQ + CQ + CS
+  ENG ~ b*AIQ + c*PU + CQ + CS
+  indirect := a*c
+')
+
+fit_m3 <- sem(m3, data = data, estimator = "ML")
+report_fit(fit_m3)
+knitr::kable(subset(parameterEstimates(fit_m3, standardized = TRUE),
+                    op %in% c("~", ":="),
+                    select = c(lhs, op, rhs, est, se, pvalue, std.all)),
+             digits = 3, row.names = FALSE)
+```
+
+Content quality is a clear predictor of perceived usefulness (standardized about 0.50) but not of engagement once PU is in the model (standardized about 0.04, p about 0.6). In other words, in this data both AI quality and content quality feed usefulness, and usefulness carries the effect to engagement. AIQ and CQ are nearly uncorrelated with each other (about 0.10), so they are separate drivers.
+
+## 5. Conclusions supported by the models
+
+1. In the simulated data, perceived usefulness is the main channel linking AI personalization quality to engagement. After controlling for cooking skill, the direct path is not significant.
+2. Cooking skill is a strong independent predictor of engagement and is unrelated to perceived usefulness.
+3. Content quality and AI personalization quality are distinct constructs. Both raise perceived usefulness, and only usefulness is directly tied to engagement.
+4. All of this describes associations in simulated data. No causal claim is supported.
+
+## 6. Limitations
+
+* **Synthetic data.** The responses were generated by a language model prompted only with the items, the scale and a request for variability. No relationships between constructs were specified, so the correlation structure comes from the generator's own assumptions. Results show how the method behaves, not how users behave.
+* **Unrealistic measurement quality.** Loadings above 0.93 and alphas above 0.95 inflate every fit index.
+* **Cross-sectional design.** Mediation is assumed from theory, not established by timing. The same model with reversed arrows would fit similarly.
+* **Ordinal items.** The 7-point items and the FREQ and TIME categories were treated as continuous. A robustness check with an ordinal estimator (WLSMV in lavaan) would be a natural next step.
+* **Single item control.** Cooking skill has one item, so its reliability is unknown.
+* **Model refinement on the same data.** See Appendix A.
+* **Sample size.** n = 200 is adequate for these models but leaves little room for more complex ones.
+
+## Appendix A: why CQ needs explicit paths (modification index check)
+
+A common first specification includes all four constructs but gives CQ no structural paths. The code below fits that specification and checks modification indices to see what the data suggest is missing.
+
+```{r appendix-mi}
+original <- paste(core_measurement, '
+  CQ =~ CQ1 + CQ2 + CQ3
+  PU  ~ AIQ
+  ENG ~ AIQ + PU
+')
+fit_orig <- sem(original, data = data, estimator = "ML")
+round(fitMeasures(fit_orig, c("chisq", "df", "pvalue", "cfi", "rmsea")), 3)
+
+mi <- modindices(fit_orig, sort. = TRUE)
+knitr::kable(head(mi[, c("lhs", "op", "rhs", "mi", "epc")], 6), digits = 2, row.names = FALSE)
+```
+
+The largest suggestion is a link between PU and CQ. Two ways to add it are shown below.
+
+```{r appendix-equivalent}
+fit_cov <- sem(paste(original, "PU ~~ CQ"), data = data, estimator = "ML")
+fit_path <- sem(paste(original, "PU ~ CQ"), data = data, estimator = "ML")
+
+rbind(
+  covariance_PU_CQ = fitMeasures(fit_cov,  c("chisq", "df", "cfi", "rmsea")),
+  path_CQ_to_PU    = fitMeasures(fit_path, c("chisq", "df", "cfi", "rmsea"))
+)
+```
+
+Both versions give the same chi-square (about 56.4 versus 153.1 before), so they are statistically equivalent models. The fit improvement does not reveal anything new. It repairs a relationship that the theory already contained but the starting model left out, and the fix was found by searching on the same data used to test the model. RMSEA of exactly 0.000 is not a mark of perfection. It occurs whenever chi-square falls below its degrees of freedom. The three models in section 4 specify CQ explicitly instead.
+
+## Session information
+
+```{r session}
+sessionInfo()
+```
